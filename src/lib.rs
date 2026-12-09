@@ -26,7 +26,7 @@ use crate::horizon_tab::placeholders::Server;
 use mod_api::serde_json::Value;
 use mod_api::{
     BossBarColor, BossBarOverlay, Command, CommandArgumentValue, CommandSource, Flow, Hooks,
-    LoopContext, NodeDefault, PermissionGatherNodesEvent, PermissionLevel, PermissionNode,
+    LoopContext, NodeDefault, PermissionError, PermissionGatherNodesEvent, PermissionLevel, PermissionNode,
     PermissionValueType, PlayerRef, PlayerRespawnedEvent, PlayerTabListNameFormatEvent,
     RegisterCommandsEvent, RunModCommandEvent, ServerAboutToStartEvent, ServerHost,
     PluginMessageEvent, ServerStoppingEvent, ServerTickEvent, ServerTickPhase, StatType, Suggestion, TabCompleteEvent,
@@ -241,14 +241,46 @@ fn send_player_info(host: &mut dyn ServerHost, viewer: u128, action: u8, entries
     send_raw(host, viewer, "minecraft:player_info_update", player_info_body(action, entries));
 }
 
-/// The permission answer for a Boolean node, asked of the game as a typed query. Any refusal
-/// (an undeclared node, a player the server does not know) is a denial, never a grant.
+/// What a refused permission query means. An undeclared node that could not be declared late has no
+/// provider to answer it, so the operator level decides (`None`); every other refusal (an unknown
+/// player, a server that is not ready) is a denial, never a grant.
+fn refusal_answer(error: &PermissionError) -> Option<bool> {
+    match error {
+        PermissionError::Unregistered => None,
+        _ => Some(false),
+    }
+}
+
+/// Nodes already reported as undeclared, so the warning is logged once per node.
+static UNDECLARED_WARNED: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(|| Mutex::new(HashSet::new()));
+
+/// The permission answer for a Boolean node, asked of the game as a typed query. A node nobody
+/// declared (one from a sorting type or condition added by `/tab reload`, or one with a placeholder)
+/// is declared late with the operator default, like the nodes declared at start, then asked again.
 fn host_answer(host: &mut dyn ServerHost, uuid: u128, node: &str) -> Option<bool> {
     let Some(player) = host.player(uuid) else {
         return Some(false);
     };
     let node = PermissionNode::new(node, PermissionValueType::Boolean);
-    Some(player.permission_bool(host, &node).unwrap_or(false))
+    let mut result = player.permission_bool(host, &node);
+    if matches!(result, Err(PermissionError::Unregistered)) {
+        let default = NodeDefault::Level(PermissionLevel::from_level(1));
+        match host.permission_declare_node(&node, &default) {
+            Ok(()) | Err(PermissionError::DuplicateNode) => result = player.permission_bool(host, &node),
+            Err(_) => {}
+        }
+    }
+    match result {
+        Ok(v) => Some(v),
+        Err(e) => {
+            if matches!(e, PermissionError::Unregistered)
+                && UNDECLARED_WARNED.lock().unwrap_or_else(|p| p.into_inner()).insert(node.name.clone())
+            {
+                log(&format!("permission node {} is not declared and could not be declared; the operator level decides", node.name));
+            }
+            refusal_answer(&e)
+        }
+    }
 }
 
 /// The packets the core answers, sent to the players they name.
@@ -1136,6 +1168,13 @@ mod tree_tests {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn an_unregistered_node_falls_back_to_the_operator_level_and_other_refusals_deny() {
+        assert_eq!(super::refusal_answer(&mod_api::PermissionError::Unregistered), None);
+        assert_eq!(super::refusal_answer(&mod_api::PermissionError::UnknownPlayer), Some(false));
+        assert_eq!(super::refusal_answer(&mod_api::PermissionError::NotInitialized), Some(false));
+    }
+
     use super::*;
     use serde_json::json;
 

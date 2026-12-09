@@ -78,28 +78,60 @@ pub fn group_permission_nodes(config_dir: &Path) -> Vec<String> {
     groups.into_iter().map(|g| format!("tab.group.{g}")).collect()
 }
 
-/// The nodes of `permission:<node>` and `!permission:<node>` conditions in `config.yml` (display,
-/// disable and visibility conditions). The game refuses a typed query of an undeclared node, so
-/// each one is declared here like the others.
+/// The permission nodes the configuration can ask about: those of `permission:<node>` and
+/// `!permission:<node>` conditions and of `PERMISSIONS:` sorting types, read from `config.yml`,
+/// `groups.yml` and `users.yml`. The game refuses a typed query of an undeclared node, so each one
+/// is declared here like the others.
 pub fn condition_permission_nodes(config_dir: &Path) -> Vec<String> {
-    let text = std::fs::read_to_string(files_dir(config_dir).join("config.yml")).unwrap_or_default();
-    permission_nodes_in(&text)
+    let dir = files_dir(config_dir);
+    let mut nodes = Vec::new();
+    for file in ["config.yml", "groups.yml", "users.yml"] {
+        let text = std::fs::read_to_string(dir.join(file)).unwrap_or_default();
+        nodes.extend(permission_nodes_in(&text));
+    }
+    nodes.sort();
+    nodes.dedup();
+    nodes
 }
 
-/// The node after each `permission:` in `text`, up to the first character that ends a condition
-/// (space, quote, `|`, `&`, brackets, `=`, `,`, `#`). Nodes with a placeholder are skipped.
+/// The text up to the first character that ends a condition or list element
+/// (space, quote, `|`, `&`, brackets, `=`, `,`, `#`).
+fn node_text(rest: &str, extra_end: &[char]) -> String {
+    rest.chars()
+        .take_while(|c| {
+            !c.is_whitespace() && !matches!(c, '|' | '&' | '\'' | '"' | '(' | ')' | '=' | ',' | '#') && !extra_end.contains(c)
+        })
+        .collect()
+}
+
+/// The nodes after each `permission:` (any case) in `text`, and the nodes of each `PERMISSIONS:a|b,c`
+/// sorting line (lower case, as the sorting asks for them). Nodes with a placeholder are skipped (the
+/// game declares those late, when they are first asked).
 pub fn permission_nodes_in(text: &str) -> Vec<String> {
     let mut nodes = Vec::new();
-    let mut rest = text;
-    while let Some(at) = rest.find("permission:") {
-        rest = &rest[at + "permission:".len()..];
-        let node: String = rest
-            .chars()
-            .take_while(|c| !c.is_whitespace() && !matches!(c, '|' | '&' | '\'' | '"' | '(' | ')' | '=' | ',' | '#'))
-            .collect();
+    let lower = text.to_ascii_lowercase();
+    // ASCII lower-casing keeps every byte offset, so `lower` indexes `text` as well.
+    let mut from = 0;
+    while let Some(at) = lower[from..].find("permission:") {
+        let start = from + at + "permission:".len();
+        let node = node_text(&text[start..], &[]);
         if !node.is_empty() && !node.contains('%') && !node.contains('{') {
             nodes.push(node);
         }
+        from = start;
+    }
+    let mut from = 0;
+    while let Some(at) = lower[from..].find("permissions:") {
+        let start = from + at + "permissions:".len();
+        // The list runs to the end of the line or the closing quote / comment.
+        let line = text[start..].lines().next().unwrap_or("");
+        let list: String = line.chars().take_while(|c| !matches!(c, '\'' | '"' | '#')).collect();
+        for node in list.split([',', '|']).map(|n| n.trim().to_lowercase()) {
+            if !node.is_empty() && !node.contains('%') && !node.contains('{') && !node.contains(char::is_whitespace) {
+                nodes.push(node);
+            }
+        }
+        from = start;
     }
     nodes.sort();
     nodes.dedup();
@@ -684,6 +716,22 @@ mod tests {
                     text: '%permission:tab.skip%'";
         assert_eq!(permission_nodes_in(text), vec!["tab.group.vip".to_owned(), "tab.staff".to_owned()]);
         assert!(permission_nodes_in("no conditions here").is_empty());
+    }
+
+    #[test]
+    fn sorting_permissions_and_uppercase_conditions_are_declared() {
+        let text = "sorting-types:\n  - \"GROUPS:a,b\"\n  - \"PERMISSIONS:Tab.Sort.Admin|tab.sort.mod,tab.sort.vip\"\n  - permissions:tab.sort.low # c\n\
+                    display-condition: PERMISSION:tab.vip";
+        assert_eq!(
+            permission_nodes_in(text),
+            vec![
+                "tab.sort.admin".to_owned(),
+                "tab.sort.low".to_owned(),
+                "tab.sort.mod".to_owned(),
+                "tab.sort.vip".to_owned(),
+                "tab.vip".to_owned(),
+            ]
+        );
     }
 
     #[test]

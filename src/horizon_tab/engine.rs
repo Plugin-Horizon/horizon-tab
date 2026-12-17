@@ -162,6 +162,11 @@ struct PState {
     sent: Sent,
 }
 
+/// Whether `value` is `json!({ "text": text })`, without building it.
+fn is_text_of(value: &Value, text: &str) -> bool {
+    value.as_object().is_some_and(|m| m.len() == 1 && m.get("text").and_then(Value::as_str) == Some(text))
+}
+
 /// Per-target texts computed once a tick (viewer = target).
 #[derive(Clone, Debug, Default)]
 struct TargetTexts {
@@ -465,12 +470,13 @@ impl Engine {
         self.cpu.lap("Placeholders", "Parsing player texts");
         self.bridge_tick(&all);
         self.cpu.lap("Bridge", "Answering the proxy");
+        let mut list_fancy: Vec<Option<Value>> = vec![None; all.len()];
         for vi in 0..self.players.len() {
             // A fake player has no client: its view of the list would be built for no one.
             if self.players[vi].fake {
                 continue;
             }
-            self.update_viewer(vi, &all, &targets, &mut out);
+            self.update_viewer(vi, &all, &targets, &mut list_fancy, &mut out);
         }
         self.overwritten.clear();
         self.cpu.roll(now_ms, self.ph.take_timings());
@@ -713,7 +719,16 @@ impl Engine {
         cond.as_deref().is_none_or(|c| self.ph.short_met(c, ctx))
     }
 
-    fn update_viewer(&mut self, vi: usize, all: &[TabPlayer], targets: &[TargetTexts], out: &mut Vec<Packet>) {
+    /// `list_fancy` is the tick's kept fancy values of the player list objective, one place per target (see the
+    /// objective's loop below).
+    fn update_viewer(
+        &mut self,
+        vi: usize,
+        all: &[TabPlayer],
+        targets: &[TargetTexts],
+        list_fancy: &mut [Option<Value>],
+        out: &mut Vec<Packet>,
+    ) {
         let to = all[vi].p.uuid;
         let mut sent = std::mem::take(&mut self.players[vi].sent);
         let push = |out: &mut Vec<Packet>, o: Out| out.push(Packet { to, out: o });
@@ -781,24 +796,27 @@ impl Engine {
             let mut changed = Vec::new();
             for (ti, t) in targets.iter().enumerate() {
                 let uuid = all[ti].p.uuid;
-                let wanted = if t.names_disabled {
+                // The name every viewer gets is compared where it is and copied only when it is sent: this runs for
+                // every viewer and every player, every tick. A name made for this viewer alone is made here.
+                let own = if t.names_disabled {
                     // What the game itself would show: the nickname, if a mod set one.
                     all[ti].p.display_name.as_ref().map(|n| json!({ "text": n }))
                 } else if t.tab_rel {
                     let ctx = self.ctx(all, ti, vi);
                     Some(self.component(&self.ph.parse(&t.tab_raw, &ctx)))
                 } else {
-                    Some(t.tab.clone())
+                    None
                 };
+                let wanted: Option<&Value> = if t.names_disabled || t.tab_rel { own.as_ref() } else { Some(&t.tab) };
                 let previous = sent.names.get(&uuid);
                 let stale = self.overwritten.contains(&uuid);
-                if previous != Some(&wanted) || stale {
+                if !previous.is_some_and(|p| p.as_ref() == wanted) || stale {
                     // None of ours to take back: leave the game's own name (or nickname) alone.
                     if wanted.is_none() && previous.is_none_or(|p| p.is_none()) {
                         continue;
                     }
-                    changed.push((uuid, wanted.clone()));
-                    sent.names.insert(uuid, wanted);
+                    changed.push((uuid, wanted.cloned()));
+                    sent.names.insert(uuid, wanted.cloned());
                 }
             }
             if !changed.is_empty() {
@@ -815,15 +833,17 @@ impl Engine {
                 let uuid = all[ti].p.uuid;
                 let target = &self.players[ti];
                 // The entry name a nick plugin gave the client; a changed one moves the member.
-                let member = self.entry_name(&all[ti]);
-                if sent.team_members.get(&uuid).is_some_and(|m| *m != member) {
+                let member = self.entry_name_ref(&all[ti]);
+                if sent.team_members.get(&uuid).is_some_and(|m| m != member) {
                     if let Some((old, _)) = sent.teams.remove(&uuid) {
                         push(out, Out::TeamRemove { name: old });
                     }
                 }
                 let wanted = match (&target.team, t.teams_disabled) {
                     (Some(team), false) => {
-                        let (prefix, suffix, color) = if t.tag_rel {
+                        // A prefix and suffix made for this viewer alone are made here; the ones every viewer gets are
+                        // compared where they are and copied only when a packet carries them.
+                        let own = t.tag_rel.then(|| {
                             let ctx = self.ctx(all, ti, vi);
                             let p = self.ph.parse(&t.tag_prefix_raw, &ctx);
                             let color = text::last_color(&p, self.cfg.minimessage).map(|c| c.nearest_legacy() as i32);
@@ -832,8 +852,10 @@ impl Engine {
                                 self.component(&self.ph.parse(&t.tag_suffix_raw, &ctx)),
                                 color,
                             )
-                        } else {
-                            (t.tag_prefix.clone(), t.tag_suffix.clone(), t.tag_color)
+                        });
+                        let (prefix, suffix, color) = match &own {
+                            Some((prefix, suffix, color)) => (prefix, suffix, *color),
+                            None => (&t.tag_prefix, &t.tag_suffix, t.tag_color),
                         };
                         let hidden =
                             self.cfg.teams.invisible_nametags
@@ -842,20 +864,37 @@ impl Engine {
                                 || self.occluded.contains(&(self.players[vi].tp.p.uuid, uuid))
                                 || (viewer_hides && ti != vi);
                         let collision = target.collision.unwrap_or(self.cfg.teams.enable_collision);
+                        let visibility = if hidden { 1 } else { 0 };
+                        let collision = if collision { 0 } else { 1 };
+                        let options = if self.cfg.teams.can_see_friendly_invisibles {
+                            2
+                        } else {
+                            0
+                        };
+                        // The team the viewer has is the one wanted (every tick but the one something changed in):
+                        // nothing is sent and nothing is noted, so nothing is built either.
+                        if sent.teams.get(&uuid).is_some_and(|(old, p)| {
+                            old == team
+                                && is_text_of(&p.display_name, team)
+                                && p.prefix == *prefix
+                                && p.suffix == *suffix
+                                && p.visibility == visibility
+                                && p.collision == collision
+                                && p.color == color
+                                && p.options == options
+                        }) {
+                            continue;
+                        }
                         Some((
                             team.clone(),
                             TeamParams {
                                 display_name: json!({ "text": team }),
-                                prefix,
-                                suffix,
-                                visibility: if hidden { 1 } else { 0 },
-                                collision: if collision { 0 } else { 1 },
+                                prefix: prefix.clone(),
+                                suffix: suffix.clone(),
+                                visibility,
+                                collision,
                                 color,
-                                options: if self.cfg.teams.can_see_friendly_invisibles {
-                                    2
-                                } else {
-                                    0
-                                },
+                                options,
                             },
                         ))
                     }
@@ -868,11 +907,11 @@ impl Engine {
                             Out::TeamCreate {
                                 name: name.clone(),
                                 params: params.clone(),
-                                players: vec![member.clone()],
+                                players: vec![member.to_owned()],
                             },
                         );
                         sent.teams.insert(uuid, (name, params));
-                        sent.team_members.insert(uuid, member);
+                        sent.team_members.insert(uuid, member.to_owned());
                     }
                     (Some((old, _)), None) => {
                         push(out, Out::TeamRemove { name: old });
@@ -887,11 +926,11 @@ impl Engine {
                                 Out::TeamCreate {
                                     name: name.clone(),
                                     params: params.clone(),
-                                    players: vec![member.clone()],
+                                    players: vec![member.to_owned()],
                                 },
                             );
                             sent.teams.insert(uuid, (name, params));
-                            sent.team_members.insert(uuid, member);
+                            sent.team_members.insert(uuid, member.to_owned());
                         } else if old_params != params {
                             push(
                                 out,
@@ -970,29 +1009,47 @@ impl Engine {
                     _ => {}
                 }
                 for (ti, t) in targets.iter().enumerate() {
-                    let fancy = (!c.fancy_value.is_empty()).then(|| {
+                    // The fancy value of a target is the same text for every viewer unless its parse read the viewer
+                    // (`TabPlaceholders::viewer_read`): the first viewer of the tick that needs it parses it, and it is
+                    // kept for the others in `list_fancy`. One that read the viewer is parsed for each, as before.
+                    let mut own = None;
+                    if !c.fancy_value.is_empty() && list_fancy[ti].is_none() {
                         let ctx = self.ctx(all, ti, vi);
-                        self.component(&self.ph.parse(&c.fancy_value, &ctx))
-                    });
-                    let entry = (self.entry_name(&all[ti]), t.list_value, fancy.clone());
-                    if sent.list_scores.get(&all[ti].p.uuid) != Some(&entry) {
-                        if let Some((old, _, _)) = sent.list_scores.get(&all[ti].p.uuid) {
-                            if *old != entry.0 {
-                                push(out, Out::ResetScore { owner: old.clone(), objective: LIST_OBJECTIVE.into() });
-                            }
+                        self.ph.viewer_read.set(false);
+                        let value = self.component(&self.ph.parse(&c.fancy_value, &ctx));
+                        if self.ph.viewer_read.get() {
+                            own = Some(value);
+                        } else {
+                            list_fancy[ti] = Some(value);
                         }
-                        push(
-                            out,
-                            Out::Score {
-                                owner: entry.0.clone(),
-                                objective: LIST_OBJECTIVE.into(),
-                                score: entry.1,
-                                display: None,
-                                format: fancy.map(NumberFmt::Fixed),
-                            },
-                        );
-                        sent.list_scores.insert(all[ti].p.uuid, entry);
                     }
+                    let fancy: Option<&Value> = own.as_ref().or(list_fancy[ti].as_ref());
+                    let name = self.entry_name_ref(&all[ti]);
+                    // The score the viewer has is the one wanted: compared where it is, nothing copied.
+                    if sent
+                        .list_scores
+                        .get(&all[ti].p.uuid)
+                        .is_some_and(|(n, v, f)| n == name && *v == t.list_value && f.as_ref() == fancy)
+                    {
+                        continue;
+                    }
+                    let entry = (name.to_owned(), t.list_value, fancy.cloned());
+                    if let Some((old, _, _)) = sent.list_scores.get(&all[ti].p.uuid) {
+                        if *old != entry.0 {
+                            push(out, Out::ResetScore { owner: old.clone(), objective: LIST_OBJECTIVE.into() });
+                        }
+                    }
+                    push(
+                        out,
+                        Out::Score {
+                            owner: entry.0.clone(),
+                            objective: LIST_OBJECTIVE.into(),
+                            score: entry.1,
+                            display: None,
+                            format: fancy.cloned().map(NumberFmt::Fixed),
+                        },
+                    );
+                    sent.list_scores.insert(all[ti].p.uuid, entry);
                 }
             }
         }
@@ -1380,6 +1437,11 @@ impl Engine {
     /// one a nick plugin put in its place (`NickCompatibility`).
     pub(crate) fn entry_name(&self, tp: &TabPlayer) -> String {
         self.entry_names.get(&tp.p.uuid).cloned().unwrap_or_else(|| tp.p.name.clone())
+    }
+
+    /// [`Self::entry_name`] where it is, not copied.
+    fn entry_name_ref<'a>(&'a self, tp: &'a TabPlayer) -> &'a str {
+        self.entry_names.get(&tp.p.uuid).map_or(tp.p.name.as_str(), String::as_str)
     }
 
     /// An entry-add packet another sender sent `viewer` carries `name` for `uuid`. TAB reads it only
@@ -3054,5 +3116,91 @@ mod tests {
         let _ = e.tick(1000, server(), vec![player("Steve", 1)]);
         assert!(e.bridge_receive(1, &[0, 3, b'x', b'y', b'z']).is_empty());
         assert_eq!(e.bridge.problems.len(), 1);
+    }
+
+    /// The fancy value of the player list objective as each viewer got it for each target, by name.
+    fn fancy_seen(packets: &[Packet], viewer: u128, target: &str) -> Option<String> {
+        for_whom(packets, viewer).iter().find_map(|o| match o {
+            Out::Score { owner, objective, format: Some(NumberFmt::Fixed(v)), .. }
+                if owner == target && objective == LIST_OBJECTIVE =>
+            {
+                Some(text::component_plain(v))
+            }
+            _ => None,
+        })
+    }
+
+    /// A fancy value that does not read the viewer is parsed once for a target and is that target's for every
+    /// viewer (not another target's); the next tick sends nothing again, and a changed ping reaches every viewer.
+    #[test]
+    fn a_fancy_value_is_its_targets_for_every_viewer() {
+        let mut e = engine(include_str!("../../data/tab/testdata/config.yml"), "");
+        let players = |pings: [i32; 3]| {
+            vec![
+                PlayerIn { ping: pings[0], ..player("Steve", 1) },
+                PlayerIn { ping: pings[1], ..player("Alex", 2) },
+                PlayerIn { ping: pings[2], ..player("Lion", 3) },
+            ]
+        };
+        let packets = e.tick(1000, server(), players([10, 20, 30]));
+        for viewer in 1..=3 {
+            for (target, ping) in [("Steve", 10), ("Alex", 20), ("Lion", 30)] {
+                assert_eq!(fancy_seen(&packets, viewer, target), Some(format!("Ping: {ping}")), "{viewer} {target}");
+            }
+        }
+        let quiet = e.tick(1050, server(), players([10, 20, 30]));
+        assert!(
+            !quiet.iter().any(|p| matches!(&p.out, Out::Score { objective, .. } if objective == LIST_OBJECTIVE)),
+            "{quiet:?}"
+        );
+        // `%ping%` is read again once its refresh interval is over.
+        let later = e.tick(5000, server(), players([10, 99, 30]));
+        for viewer in 1..=3 {
+            assert_eq!(fancy_seen(&later, viewer, "Alex"), Some("Ping: 99".to_owned()), "{viewer}");
+        }
+    }
+
+    /// A fancy value that reads the viewer (`%viewer:...%`) is made for each viewer, as it was before one that does
+    /// not was kept for the tick.
+    #[test]
+    fn a_fancy_value_that_names_the_viewer_is_made_for_each_viewer() {
+        let ours = include_str!("../../data/tab/testdata/config.yml");
+        assert!(ours.contains("fancy-value: \"&7Ping: %ping%\""));
+        let config = ours.replace("fancy-value: \"&7Ping: %ping%\"", "fancy-value: \"%viewer:player% sees %player%\"");
+        let mut e = engine(&config, "");
+        let packets = e.tick(1000, server(), vec![player("Steve", 1), player("Alex", 2), player("Lion", 3)]);
+        for (viewer, name) in [(1, "Steve"), (2, "Alex"), (3, "Lion")] {
+            for target in ["Steve", "Alex", "Lion"] {
+                assert_eq!(fancy_seen(&packets, viewer, target), Some(format!("{name} sees {target}")), "{viewer} {target}");
+            }
+        }
+    }
+
+    /// One tick of our config (list names, teams, the player list objective with a fancy value) with 20, 50 and
+    /// 100 players who do not change: `cargo test --release --lib -- --ignored --nocapture bench_tick_of_our_config`.
+    #[test]
+    #[ignore = "benchmark"]
+    fn bench_tick_of_our_config() {
+        for n in [20u128, 50, 100] {
+            let players = || (1..=n).map(|i| player(&format!("Player{i}"), i)).collect::<Vec<_>>();
+            // Best of five runs of 40 ticks: the host is shared.
+            let mut best = f64::MAX;
+            let mut sent = 0;
+            for _ in 0..5 {
+                let mut e = engine(include_str!("../../data/tab/testdata/config.yml"), "");
+                let mut now = 1000;
+                for _ in 0..3 {
+                    e.tick(now, server(), players());
+                    now += 50;
+                }
+                let t = std::time::Instant::now();
+                for _ in 0..40 {
+                    sent += e.tick(now, server(), players()).len();
+                    now += 50;
+                }
+                best = best.min(t.elapsed().as_secs_f64() * 1e6 / 40.0);
+            }
+            eprintln!("BENCH tab tick, our config, {n} players: {best:.1} us per tick (best of 5; {sent} packets in the timed ticks)");
+        }
     }
 }

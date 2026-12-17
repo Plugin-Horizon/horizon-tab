@@ -142,6 +142,10 @@ pub struct TabPlaceholders {
     /// `/tab cpu`: nanoseconds spent per placeholder while tracking.
     timings: RefCell<HashMap<String, u64>>,
     pub track: std::cell::Cell<bool>,
+    /// Set whenever a parse reads the context's viewer (`%viewer:...%`, `%rel_...%`), which are the only two places
+    /// that do: a caller that clears it before a parse and finds it still clear afterwards has a text that is the
+    /// same for every viewer of that target.
+    pub viewer_read: std::cell::Cell<bool>,
 }
 
 const MAX_DEPTH: usize = 8;
@@ -171,6 +175,7 @@ impl TabPlaceholders {
             cache: RefCell::new(HashMap::new()),
             timings: RefCell::new(HashMap::new()),
             track: std::cell::Cell::new(false),
+            viewer_read: std::cell::Cell::new(false),
         }
     }
 
@@ -308,6 +313,7 @@ impl TabPlaceholders {
             return Some(self.parse_depth(out, ctx, depth + 1));
         }
         if let Some(rest) = inner.strip_prefix("viewer:") {
+            self.viewer_read.set(true);
             let vctx = Ctx {
                 target: ctx.viewer,
                 viewer: ctx.viewer,
@@ -317,6 +323,7 @@ impl TabPlaceholders {
             return self.raw(&format!("%{rest}%"), &vctx, depth + 1);
         }
         if let Some(rel) = inner.strip_prefix("rel_") {
+            self.viewer_read.set(true);
             return placeholders::resolve_relational(&ctx.viewer.p, &ctx.target.p, ctx.server, rel);
         }
         let interval = self.interval(token);

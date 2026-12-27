@@ -562,7 +562,8 @@ fn display_score(
         .into_iter()
         .find(|p| p.name(&*host).is_some_and(|n| n.eq_ignore_ascii_case(owner)));
     if let Some(target) = target {
-        let _ = viewer.set_display_score(host, slot, target, score);
+        let place = if slot == 0 { mod_api::PlayerScoreSlot::TabList } else { mod_api::PlayerScoreSlot::BelowName };
+        let _ = viewer.set_display_score(host, place, target, score);
         if let (Some(score), Some(fancy)) = (score, fancy) {
             let name = match slot {
                 0 => "list",

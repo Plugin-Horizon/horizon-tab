@@ -74,7 +74,10 @@ fn version_name(protocol: i32) -> String {
         773 => "1.21.10".into(),
         774 => "1.21.11".into(),
         775 => "26.1.2".into(),
-        p if p > 775 => "26.3".into(),
+        776 => "26.2".into(),
+        777 => "26.3".into(),
+        778 => "26.4".into(),
+        p if p >= 779 => "26.4.1".into(),
         p => format!("protocol {p}"),
     }
 }

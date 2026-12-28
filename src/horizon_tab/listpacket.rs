@@ -1,5 +1,5 @@
-//! The tab-list packets the layout and the per-world playerlist send, as bytes: protocol 777
-//! (26.3) `ClientboundPlayerInfoUpdatePacket` (a one-byte action set, then per entry the fields of
+//! The tab-list packets the layout and the per-world playerlist send, as bytes: protocol 779
+//! (26.4.1) `ClientboundPlayerInfoUpdatePacket` (a one-byte action set, then per entry the fields of
 //! the chosen actions in order) and `ClientboundPlayerInfoRemovePacket`. Display names arrive as
 //! network NBT, which the game's text boundary writes; this module only places the bytes.
 

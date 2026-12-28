@@ -45,7 +45,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 /// The player cap when the server reports none (no dedicated server).
 const DEFAULT_MAX_PLAYERS: i32 = 20;
 /// The version the server reports to TAB's placeholders (`%version%`), as the Paper plugin saw it.
-const SERVER_VERSION: &str = "26.3";
+const SERVER_VERSION: &str = "26.4.1";
 /// `UPDATE_GAME_MODE` and `UPDATE_LATENCY` of `ClientboundPlayerInfoUpdatePacket`'s action bits.
 const INFO_GAME_MODE: u8 = 0x04;
 const INFO_LATENCY: u8 = 0x10;

@@ -1,15 +1,15 @@
 //! The anti-override guard: TAB's `PacketListener`. Another sender's clientbound packets that undo
 //! what TAB put on a client are read here (packet ids watched with `watch_outgoing_packets`) and
 //! answered with a verdict: let it pass, drop it, or send it with another body. The wire layout is
-//! protocol 777 (26.3): `ClientboundPlayerInfoUpdatePacket` and `ClientboundSetPlayerTeamPacket`.
+//! protocol 779 (26.4.1): `ClientboundPlayerInfoUpdatePacket` and `ClientboundSetPlayerTeamPacket`.
 //! Free of game types, so it is tested on byte strings.
 
 use crate::horizon_tab::api;
 
 /// `ClientboundPlayerInfoUpdatePacket` (`horizon_protocol::ids::play::clientbound`).
-pub const PLAYER_INFO_UPDATE: i32 = 71;
+pub const PLAYER_INFO_UPDATE: i32 = 72;
 /// `ClientboundSetPlayerTeamPacket`.
-pub const SET_PLAYER_TEAM: i32 = 111;
+pub const SET_PLAYER_TEAM: i32 = 112;
 
 /// What the guard decides for one packet.
 #[derive(Clone, Debug, PartialEq, Eq)]

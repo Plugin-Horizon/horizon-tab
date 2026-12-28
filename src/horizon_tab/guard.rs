@@ -11,6 +11,27 @@ pub const PLAYER_INFO_UPDATE: i32 = 72;
 /// `ClientboundSetPlayerTeamPacket`.
 pub const SET_PLAYER_TEAM: i32 = 112;
 
+static INFO_ID: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(PLAYER_INFO_UPDATE);
+static TEAM_ID: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(SET_PLAYER_TEAM);
+
+/// Takes the two watched ids from the game's own table (`packet_protocol_id`); the constants above stay the
+/// answer for a name the game does not know.
+pub fn set_ids(info: Option<i32>, team: Option<i32>) {
+    use std::sync::atomic::Ordering::Relaxed;
+    INFO_ID.store(info.unwrap_or(PLAYER_INFO_UPDATE), Relaxed);
+    TEAM_ID.store(team.unwrap_or(SET_PLAYER_TEAM), Relaxed);
+}
+
+/// The id the game numbers `minecraft:player_info_update` by.
+pub fn player_info_update_id() -> i32 {
+    INFO_ID.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// The id the game numbers `minecraft:set_player_team` by.
+pub fn set_player_team_id() -> i32 {
+    TEAM_ID.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// What the guard decides for one packet.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Verdict {
@@ -281,10 +302,12 @@ pub fn rule_player_info(viewer: u128, body: &[u8]) -> Verdict {
 
 /// The verdict for any watched packet.
 pub fn rule(viewer: u128, packet_id: i32, body: &[u8]) -> Verdict {
-    match packet_id {
-        PLAYER_INFO_UPDATE => rule_player_info(viewer, body),
-        SET_PLAYER_TEAM => rule_team(viewer, body),
-        _ => Verdict::Keep,
+    if packet_id == player_info_update_id() {
+        rule_player_info(viewer, body)
+    } else if packet_id == set_player_team_id() {
+        rule_team(viewer, body)
+    } else {
+        Verdict::Keep
     }
 }
 

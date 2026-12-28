@@ -682,7 +682,11 @@ fn watch_guard(host: &mut dyn ServerHost) {
     if state().watching || !api::guard_needed() {
         return;
     }
-    let ids = [crate::horizon_tab::guard::PLAYER_INFO_UPDATE, crate::horizon_tab::guard::SET_PLAYER_TEAM];
+    crate::horizon_tab::guard::set_ids(
+        host.packet_protocol_id(false, "player_info_update"),
+        host.packet_protocol_id(false, "set_player_team"),
+    );
+    let ids = [crate::horizon_tab::guard::player_info_update_id(), crate::horizon_tab::guard::set_player_team_id()];
     if host.watch_outgoing_packets(&ids, true) {
         state().watching = true;
     }
@@ -1073,7 +1077,7 @@ impl Hooks for Mod {
     fn server_packet(&self, _: &mut dyn ServerHost, event: &mut ServerPacketEvent<'_>) -> Flow {
         // A display name a mod sent that TAB did not: put ours back with the next tick. The game's
         // own packets (`from_mod` false) carry the names of the tab-list name hook already.
-        if event.from_mod && event.packet_id == crate::horizon_tab::guard::PLAYER_INFO_UPDATE {
+        if event.from_mod && event.packet_id == crate::horizon_tab::guard::player_info_update_id() {
             for uuid in crate::horizon_tab::guard::display_name_uuids(event.body.as_slice()) {
                 if !state().own_names.remove(&(event.player, uuid)) {
                     api::display_name_overwritten(uuid);

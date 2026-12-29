@@ -362,7 +362,7 @@ pub fn build_dump(e: &mut Engine, i: usize) -> String {
     let tp = e.tab_player(i).clone();
     let mut s = String::new();
     s.push_str("platform:\n");
-    s.push_str(&format!("  tab version: {TAB_VERSION}\n  server: Horizon (Minecraft 26.3)\n"));
+    s.push_str(&format!("  tab version: {TAB_VERSION}\n  server: Horizon (Minecraft 26.4.1)\n"));
     let n = integration::names();
     s.push_str(&format!("  integrations: {}\n", if n.is_empty() { "none".to_owned() } else { n.join(", ") }));
     s.push_str("player:\n");

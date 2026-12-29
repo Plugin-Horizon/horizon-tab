@@ -45,7 +45,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 /// The player cap when the server reports none (no dedicated server).
 const DEFAULT_MAX_PLAYERS: i32 = 20;
 /// The version the server reports to TAB's placeholders (`%version%`), as the Paper plugin saw it.
-const SERVER_VERSION: &str = "26.3";
+const SERVER_VERSION: &str = "26.4.1";
 /// `UPDATE_GAME_MODE` and `UPDATE_LATENCY` of `ClientboundPlayerInfoUpdatePacket`'s action bits.
 const INFO_GAME_MODE: u8 = 0x04;
 const INFO_LATENCY: u8 = 0x10;
@@ -562,7 +562,8 @@ fn display_score(
         .into_iter()
         .find(|p| p.name(&*host).is_some_and(|n| n.eq_ignore_ascii_case(owner)));
     if let Some(target) = target {
-        let _ = viewer.set_display_score(host, slot, target, score);
+        let place = if slot == 0 { mod_api::PlayerScoreSlot::TabList } else { mod_api::PlayerScoreSlot::BelowName };
+        let _ = viewer.set_display_score(host, place, target, score);
         if let (Some(score), Some(fancy)) = (score, fancy) {
             let name = match slot {
                 0 => "list",
@@ -681,7 +682,11 @@ fn watch_guard(host: &mut dyn ServerHost) {
     if state().watching || !api::guard_needed() {
         return;
     }
-    let ids = [crate::horizon_tab::guard::PLAYER_INFO_UPDATE, crate::horizon_tab::guard::SET_PLAYER_TEAM];
+    crate::horizon_tab::guard::set_ids(
+        host.packet_protocol_id(false, "player_info_update"),
+        host.packet_protocol_id(false, "set_player_team"),
+    );
+    let ids = [crate::horizon_tab::guard::player_info_update_id(), crate::horizon_tab::guard::set_player_team_id()];
     if host.watch_outgoing_packets(&ids, true) {
         state().watching = true;
     }
@@ -1072,7 +1077,7 @@ impl Hooks for Mod {
     fn server_packet(&self, _: &mut dyn ServerHost, event: &mut ServerPacketEvent<'_>) -> Flow {
         // A display name a mod sent that TAB did not: put ours back with the next tick. The game's
         // own packets (`from_mod` false) carry the names of the tab-list name hook already.
-        if event.from_mod && event.packet_id == crate::horizon_tab::guard::PLAYER_INFO_UPDATE {
+        if event.from_mod && event.packet_id == crate::horizon_tab::guard::player_info_update_id() {
             for uuid in crate::horizon_tab::guard::display_name_uuids(event.body.as_slice()) {
                 if !state().own_names.remove(&(event.player, uuid)) {
                     api::display_name_overwritten(uuid);
